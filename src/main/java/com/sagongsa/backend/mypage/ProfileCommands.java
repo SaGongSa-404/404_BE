@@ -4,7 +4,6 @@ import com.sagongsa.backend.domain.auth.SocialAccount;
 import com.sagongsa.backend.domain.auth.SocialAccountRepository;
 import com.sagongsa.backend.domain.auth.UserAccount;
 import com.sagongsa.backend.domain.auth.UserAccountRepository;
-import com.sagongsa.backend.domain.budget.BudgetCycle;
 import com.sagongsa.backend.domain.budget.BudgetCycleRepository;
 import com.sagongsa.backend.domain.user.UserProfile;
 import com.sagongsa.backend.domain.user.UserProfileRepository;
@@ -55,12 +54,9 @@ class ProfileCommands {
 
 	@Transactional
 	BudgetUpdateResponse updateBudget(UUID userId, UpdateBudgetRequest request) {
-		UserAccount user = findUserOrThrow(userId);
+		findUserOrThrow(userId);
 		String yearMonth = YearMonth.now(KST).toString();
-		BudgetCycle cycle = budgetCycleRepository.findByUserIdAndYearMonth(userId, yearMonth)
-			.orElseGet(() -> budgetCycleRepository.save(
-				BudgetCycle.create(user, yearMonth, request.monthlyBudget())));
-		cycle.updateBudgetAmount(request.monthlyBudget());
+		budgetCycleRepository.upsertMonthlyBudget(UUID.randomUUID(), userId, yearMonth, request.monthlyBudget());
 		return new BudgetUpdateResponse(request.monthlyBudget());
 	}
 
