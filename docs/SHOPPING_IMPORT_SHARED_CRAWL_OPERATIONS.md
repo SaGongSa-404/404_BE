@@ -88,3 +88,16 @@ histogram_quantile(
 3. 403·429가 증가하면 해당 사이트의 실제 크롤링 수와 함께 확인한다.
 4. cache hit 없이 큐 대기 p95만 증가하면 서로 다른 상품 요청이 처리량보다 빠르게 유입된 상황이다.
 5. 잘못된 상품 결과 공유가 의심되면 캐시를 먼저 끄고, 계속되면 요청 병합도 끈다.
+
+## 운영 중 DB 및 최근 15분 수집 결과
+
+주 서버에 `APP_MONITORING_RUNTIME_ENABLED=true`를 설정하면 시작 15초 후, 이후 실행 종료 60초 뒤마다 별도 스레드에서 DB 연결과 완료 작업을 조회한다. 기본값은 꺼짐이다. 조회는 3초로 제한한다. 부하가 크면 옵션을 해제하고 재시작한다. 지표는 기존 내부 `/actuator/prometheus`로만 제공한다.
+
+| 지표 | 판단 방법 |
+| --- | --- |
+| `wigul_database_up` | 풀에서 연결을 얻어 검증하면 1, 실패하면 0이다. 대기 요청은 `hikaricp_connections_pending`으로 본다. |
+| `wigul_import_up`, `wigul_import_last_success_seconds` | 1이고 최근 5분 안에 성공했는지 먼저 확인한다. 실패 시 직전 집계가 남는다. |
+| `wigul_import_completed{site,outcome}` | 15분 안에 완료한 사용자 요청별 성공률은 `succeeded / (succeeded + failed)`이다. 캐시와 공유 결과도 포함한다. 작업 완료만으로 가격 정확도를 알 수 없다. |
+| `wigul_import_wait_samples{site}`, `wigul_import_wait_p95_seconds{site}` | 위 완료 건 중 직접 실행한 대표 작업의 생성부터 마지막 실행 시작까지의 대기 시간이다. 캐시·공유 결과와 시간이 유효하지 않은 건은 제외한다. |
+
+지원 목록 밖의 사이트는 `other`로 합친다. 표본이 없을 때는 해당 비율과 대기 시간을 판정하지 않는다. 이미 완료된 작업의 집계이므로 현재 대기 중인 작업은 별도로 점검한다.
