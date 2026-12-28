@@ -106,22 +106,32 @@ class MypageServiceTest extends PostgreSqlContainerTest {
 			mypageService.updateBudget(userId, new UpdateBudgetRequest(300_000));
 
 		assertThat(response.monthlyBudget()).isEqualTo(300_000);
+		assertThat(jdbcTemplate.queryForObject("""
+			select count(*) from budget_cycles
+			where user_id = ? and monthly_budget_amount = 300000 and spent_amount = 0
+			  and warning_threshold_rate = 80 and not budget_exhaustion_bubble_seen
+			""", Integer.class, userId)).isOne();
 	}
 
 	@Test
 	void 예산_기존_사이클_업데이트() {
 		UUID userId = insertUser("너굴이", "너구리");
 		String yearMonth = YearMonth.now(KST).toString();
-		insertBudgetCycle(userId, yearMonth, 200_000, 0);
+		insertBudgetCycle(userId, yearMonth, 200_000, 10_000);
+		jdbcTemplate.update("""
+			update budget_cycles set warning_threshold_rate = 70, budget_exhaustion_bubble_seen = true
+			where user_id = ? and year_month = ?
+			""", userId, yearMonth);
 
 		BudgetUpdateResponse response =
 			mypageService.updateBudget(userId, new UpdateBudgetRequest(500_000));
 
 		assertThat(response.monthlyBudget()).isEqualTo(500_000);
-		Integer stored = jdbcTemplate.queryForObject(
-			"SELECT monthly_budget_amount FROM budget_cycles WHERE user_id = ? AND year_month = ?",
-			Integer.class, userId, yearMonth);
-		assertThat(stored).isEqualTo(500_000);
+		assertThat(jdbcTemplate.queryForObject("""
+			select count(*) from budget_cycles where user_id = ? and year_month = ?
+			  and monthly_budget_amount = 500000 and spent_amount = 10000
+			  and warning_threshold_rate = 70 and budget_exhaustion_bubble_seen
+			""", Integer.class, userId, yearMonth)).isOne();
 	}
 
 	// ── 알림 설정 ────────────────────────────────────────────────────────────

@@ -12,11 +12,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sagongsa.backend.support.PostgreSqlContainerTest;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,6 +98,67 @@ class DecisionApiIntegrationTest extends PostgreSqlContainerTest {
 		assertThat(queryInteger("select spent_amount from budget_cycles where user_id = ?", userId)).isEqualTo(105_000);
 		assertThat(queryInteger("select count(*) from purchase_decisions where user_id = ?", userId)).isEqualTo(1);
 		assertThat(queryInteger("select count(*) from reminder_schedules where user_id = ?", userId)).isEqualTo(1);
+	}
+
+	@Test
+	void changingMonthlyLimitWhileCompletingGoPreservesRecordedSpend() throws Exception {
+		UUID userId = createReadyUser();
+		String month = YearMonth.now(SEOUL_ZONE).toString();
+		insertBudgetCycle(userId, month, 500_000, 0);
+		UUID itemId = insertSavedItem(userId, "Concurrent item", "FASHION", "SAVED", 15_000);
+
+		// 같은 예산 행에 GO가 먼저 대기하고 한도 변경이 뒤따르도록 순서를 고정한다.
+		try (var executor = Executors.newFixedThreadPool(2);
+			 var gate = Objects.requireNonNull(jdbcTemplate.getDataSource()).getConnection()) {
+			gate.setAutoCommit(false);
+			try (var statement = gate.prepareStatement(
+				"select id from budget_cycles where user_id = ? and year_month = ? for update")) {
+				statement.setObject(1, userId);
+				statement.setString(2, month);
+				try (var rows = statement.executeQuery()) {
+					assertThat(rows.next()).isTrue();
+				}
+			}
+
+			var decision = executor.submit(() -> mockMvc.perform(post(DECISIONS_PATH)
+					.header(USER_ID_HEADER, userId)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(decisionRequest(itemId, "GO", 15_000, true, false, false, false)))
+				.andExpect(status().isCreated()));
+			awaitBudgetWaiters(1);
+			var budget = executor.submit(() -> mockMvc.perform(patch("/api/v1/users/me/budget")
+					.header(USER_ID_HEADER, userId)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+						{"monthlyBudget":600000}
+						"""))
+				.andExpect(status().isOk()));
+			awaitBudgetWaiters(2);
+			gate.rollback();
+			decision.get(15, TimeUnit.SECONDS);
+			budget.get(15, TimeUnit.SECONDS);
+		}
+
+		int goSum = queryInteger("select sum(final_price) from purchase_decisions where user_id = ? and result = 'GO'", userId);
+		assertThat(goSum).isEqualTo(15_000);
+		assertThat(queryInteger("select spent_amount from budget_cycles where user_id = ? and year_month = ?", userId, month))
+			.isEqualTo(goSum);
+		mockMvc.perform(get("/api/v1/home/summary").header(USER_ID_HEADER, userId))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.budget.monthlyBudgetAmount").value(600_000))
+			.andExpect(jsonPath("$.budget.spentAmount").value(goSum));
+		mockMvc.perform(get("/api/v1/users/me/stats").param("yearMonth", month).header(USER_ID_HEADER, userId))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.spentAmount").value(goSum));
+	}
+
+	private void awaitBudgetWaiters(int expected) {
+		Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+			assertThat(queryInteger("""
+				select count(*) from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid()
+				  and wait_event_type = 'Lock' and query ilike '%budget_cycles%'
+				""")).isEqualTo(expected));
 	}
 
 	@BeforeEach
