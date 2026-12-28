@@ -7,19 +7,23 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class NotificationTriggerWorker {
 
+	private final TransactionTemplate transactionTemplate;
 	private final NotificationTriggerQueries queries;
 	private final NotificationPublisher notificationPublisher;
 	private final BudgetCycleRolloverService budgetCycleRolloverService;
 
 	public NotificationTriggerWorker(
+		TransactionTemplate transactionTemplate,
 		NotificationTriggerQueries targets,
 		NotificationPublisher notificationPublisher,
 		BudgetCycleRolloverService budgetCycleRolloverService
 	) {
+		this.transactionTemplate = transactionTemplate;
 		this.queries = targets;
 		this.notificationPublisher = notificationPublisher;
 		this.budgetCycleRolloverService = budgetCycleRolloverService;
@@ -68,11 +72,16 @@ public class NotificationTriggerWorker {
 
 		int createdCount = 0;
 		for (RegretFollowUpTarget target : targets) {
-			if (publish(NotificationTriggerPolicy.regretFollowUp(target))) {
+			if (publishRegretFollowUp(target)) {
 				createdCount++;
 			}
 		}
 		return createdCount;
+	}
+
+	boolean publishRegretFollowUp(RegretFollowUpTarget target) {
+		return Boolean.TRUE.equals(transactionTemplate.execute(status ->
+			queries.lockGoForFollowUp(target) && publish(NotificationTriggerPolicy.regretFollowUp(target))));
 	}
 
 	private int publishWishlistReminders(OffsetDateTime cutoff) {

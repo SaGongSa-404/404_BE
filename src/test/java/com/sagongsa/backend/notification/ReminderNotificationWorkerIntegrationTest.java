@@ -98,6 +98,19 @@ class ReminderNotificationWorkerIntegrationTest extends PostgreSqlContainerTest 
 	}
 
 	@Test
+	void skipsStaleScheduleForStopWithoutMarkingItSent() {
+		UUID userId = createReadyUser();
+		UUID itemId = insertSavedItem(userId, "정정한 상품", "STOP");
+		UUID decisionId = insertDecision(userId, itemId, "STOP");
+		UUID reminderId = insertReminder(userId, itemId, decisionId, "SCHEDULED", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1));
+
+		assertThat(reminderNotificationWorker.processDueReminder(reminderId)).isZero();
+		assertThat(reminderNotificationWorker.processDueReminders()).isZero();
+		assertThat(queryString("select status from reminder_schedules where id = ?", reminderId)).isEqualTo("SCHEDULED");
+		assertThat(queryInteger("select count(*) from notifications where reminder_id = ?", reminderId)).isZero();
+	}
+
+	@Test
 	void skipsReminderWhenRegretReminderSettingWasDisabledAfterScheduling() {
 		UUID userId = createReadyUser();
 		disableRegretReminder(userId);
