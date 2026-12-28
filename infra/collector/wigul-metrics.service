@@ -1,0 +1,15 @@
+[Unit]
+Description=Wigul Cloud Monitoring sample
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -I /opt/wigul-monitor/collector.py --send
+TimeoutStartSec=45s
+MemoryMax=48M
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

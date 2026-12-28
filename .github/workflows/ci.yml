@@ -38,6 +38,14 @@ jobs:
       - name: Run tests and coverage
         run: ./gradlew test jacocoTestReport
 
+      - name: Test VM metric collector without cloud credentials
+        working-directory: infra/collector
+        run: |
+          python3 -m venv "$RUNNER_TEMP/collector"
+          "$RUNNER_TEMP/collector/bin/pip" install --no-deps prometheus-client==0.16.0
+          "$RUNNER_TEMP/collector/bin/python" -m unittest -v
+          systemd-analyze verify "$PWD"/wigul-metrics.{service,timer}
+
       - name: Upload JaCoCo report
         uses: actions/upload-artifact@v4
         if: always()
