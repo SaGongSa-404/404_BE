@@ -56,6 +56,9 @@ public class ReminderNotificationWorker {
 			select exists(
 				select 1
 				from reminder_schedules rs
+				join purchase_decisions pd on pd.id = rs.decision_id
+					and pd.user_id = rs.user_id and pd.item_id = rs.item_id and pd.result = 'GO'
+				join saved_items si on si.id = rs.item_id and si.user_id = rs.user_id and si.status = 'GO'
 				join users u on u.id = rs.user_id
 				left join user_notification_settings uns on uns.user_id = rs.user_id
 				where rs.id = ?
@@ -78,6 +81,9 @@ public class ReminderNotificationWorker {
 			"""
 			select rs.id
 			from reminder_schedules rs
+			join purchase_decisions pd on pd.id = rs.decision_id
+				and pd.user_id = rs.user_id and pd.item_id = rs.item_id and pd.result = 'GO'
+			join saved_items si on si.id = rs.item_id and si.user_id = rs.user_id and si.status = 'GO'
 			join users u on u.id = rs.user_id
 			left join user_notification_settings uns on uns.user_id = rs.user_id
 			where rs.reminder_type = 'REGRET_CHECK_7_DAYS'
@@ -130,14 +136,15 @@ public class ReminderNotificationWorker {
 					si.title as item_title
 				from reminder_schedules rs
 				join purchase_decisions pd on pd.id = rs.decision_id
-				join saved_items si on si.id = rs.item_id
+					and pd.user_id = rs.user_id and pd.item_id = rs.item_id and pd.result = 'GO'
+				join saved_items si on si.id = rs.item_id and si.user_id = rs.user_id and si.status = 'GO'
 				join users u on u.id = rs.user_id
 				left join user_notification_settings uns on uns.user_id = rs.user_id
 				where rs.id = ?
 				  and rs.reminder_type = 'REGRET_CHECK_7_DAYS'
 				  and u.status = 'ACTIVE'
 				  and coalesce(uns.regret_reminder_enabled, true) = true
-				for update of rs
+				for update of pd, rs skip locked
 				""",
 				this::mapReminderTarget,
 				reminderId

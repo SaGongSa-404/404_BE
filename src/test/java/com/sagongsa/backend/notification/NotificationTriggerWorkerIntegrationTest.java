@@ -9,6 +9,7 @@ import com.sagongsa.backend.support.PostgreSqlContainerTest;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +77,51 @@ class NotificationTriggerWorkerIntegrationTest extends PostgreSqlContainerTest {
 
 		assertThat(duplicateCount).isZero();
 		assertThat(queryInteger("select count(*) from notifications")).isEqualTo(5);
+	}
+
+	@Test
+	void skipsFollowUpAfterFirstReminderWhenDecisionChangedToStop(@Autowired NotificationTriggerQueries queries) {
+		var now = OffsetDateTime.of(2026, 6, 10, 12, 0, 0, 0, ZoneOffset.UTC);
+		UUID userId = createReadyUser(now.minusDays(20));
+		UUID itemId = insertSavedItem(userId, "정정한 상품", "GO", now.minusDays(10));
+		UUID decisionId = insertDecision(userId, itemId, now.minusDays(10));
+		insertNotification(userId, "REGRET_CHECK_READY", "위시 돌아보기", "1차", itemId,
+			decisionId, null, "/reflections?decisionId=" + decisionId, null, now.minusDays(3));
+		var selected = queries.regretFollowUps(now.minusDays(2));
+		assertThat(selected).hasSize(1);
+
+		jdbcTemplate.update("update purchase_decisions set result = 'STOP' where id = ?", decisionId);
+		jdbcTemplate.update("update saved_items set status = 'STOP' where id = ?", itemId);
+
+		assertThat(notificationTriggerWorker.processDueNotifications(now)).isZero();
+		assertThat(queries.regretFollowUps(now.minusDays(2))).isEmpty();
+		assertThat(notificationTriggerWorker.publishRegretFollowUp(selected.getFirst())).isFalse();
+		assertThat(queryCount("REGRET_CHECK_READY")).isOne();
+		assertThat(queryCount("REGRET_CHECK_FOLLOW_UP")).isZero();
+		verify(pushNotificationService, times(0)).send(any(NotificationPushMessage.class));
+	}
+
+	@Test
+	void retriesFollowUpAfterAnInFlightCorrectionRollsBack(@Autowired DataSource dataSource) throws Exception {
+		var now = OffsetDateTime.of(2026, 6, 10, 12, 0, 0, 0, ZoneOffset.UTC);
+		UUID userId = createReadyUser(now.minusDays(20));
+		UUID itemId = insertSavedItem(userId, "수정 중인 상품", "GO", now.minusDays(10));
+		UUID decisionId = insertDecision(userId, itemId, now.minusDays(10));
+		insertNotification(userId, "REGRET_CHECK_READY", "위시 돌아보기", "1차", itemId,
+			decisionId, null, "/reflections?decisionId=" + decisionId, null, now.minusDays(3));
+
+		try (var connection = dataSource.getConnection();
+			 var change = connection.prepareStatement("update purchase_decisions set result = 'STOP' where id = ?")) {
+			connection.setAutoCommit(false);
+			change.setObject(1, decisionId);
+			assertThat(change.executeUpdate()).isOne();
+			assertThat(notificationTriggerWorker.processDueNotifications(now)).isZero();
+			connection.rollback();
+		}
+		assertThat(notificationTriggerWorker.processDueNotifications(now)).isOne();
+		assertThat(notificationTriggerWorker.processDueNotifications(now)).isZero();
+		assertThat(queryCount("REGRET_CHECK_FOLLOW_UP")).isOne();
+		verify(pushNotificationService, times(1)).send(any(NotificationPushMessage.class));
 	}
 
 	@Test

@@ -99,10 +99,12 @@ class NotificationTriggerQueries {
 			       si.title as item_title
 			from notifications n
 			join users u on u.id = n.user_id
-			join saved_items si on si.id = n.item_id
+			join saved_items si on si.id = n.item_id and si.user_id = n.user_id and si.status = 'GO'
+			join purchase_decisions pd on pd.id = n.decision_id
+				and pd.user_id = n.user_id and pd.item_id = n.item_id
+				and pd.result = 'GO'
 			where n.notification_type = 'REGRET_CHECK_READY'
 			  and n.created_at <= ?
-			  and n.decision_id is not null
 			  and u.status = 'ACTIVE'
 			  and u.onboarding_status = 'COMPLETED'
 			  and not exists (
@@ -124,6 +126,23 @@ class NotificationTriggerQueries {
 			cutoff,
 			BATCH_SIZE
 		);
+	}
+
+	// 대상 조회와 발행 사이에 정정된 결정은 제외한다. 다른 트랜잭션이 처리 중이면 다음 주기에 다시 조회한다.
+	boolean lockGoForFollowUp(RegretFollowUpTarget target) {
+		return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+			"""
+			select exists (
+				select 1
+				from purchase_decisions pd
+				join saved_items si on si.id = pd.item_id and si.user_id = pd.user_id and si.status = 'GO'
+				where pd.id = ? and pd.user_id = ? and pd.item_id = ? and pd.result = 'GO'
+				  and not exists (select 1 from purchase_reflections pr where pr.decision_id = pd.id)
+				for update of pd skip locked
+			)
+			""",
+			Boolean.class, target.decisionId(), target.userId(), target.itemId()
+		));
 	}
 
 	List<WishlistReminderTarget> wishlistReminders(OffsetDateTime cutoff) {
